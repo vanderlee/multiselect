@@ -1,207 +1,152 @@
-/*jslint devel: true, bitwise: true, regexp: true, browser: true, confusion: true, unparam: true, eqeq: true, white: true, nomen: true, plusplus: true, maxerr: 50, indent: 4 */
-/*globals jQuery */
-
-/*
+/*!
  * Multiselect
- *
  * Copyright (c) 2012-2016 Martijn W. van der Lee
  * Licensed under the MIT.
- *
- * More user-friendly multiple selects with extra features.
- * Hides and compliments existing multi-selects, so can function as drop-in replacement.
  */
+(function (root) {
+    'use strict';
 
-;(function ($) {
-	"use strict";
+    var instances = new WeakMap();
 
-	var set_state	=	function(state, item, options) {
-							item.option.prop('selected', state);
-							item.checkbox.prop('checked', state);
-							item.container[state? 'addClass' : 'removeClass']('multiselect-selected');
-							if (options.markChange) {
-								item.container[state === item.selected? 'removeClass' : 'addClass']('multiselect-changed');
-								item.container[state === item.selected? 'addClass' : 'removeClass']('multiselect-unchanged');
-							}
-						},
-		is_numeric	=	function(value) {
-							return (typeof(value) === 'number' || typeof(value) === 'string') && value !== '' && !isNaN(value);
-						};
+    function multiselect(element, options) {
+        if (instances.has(element)) return instances.get(element);
 
-	$.fn.multiselect = function(_options) {
-		var options = {
-			width:			undefined,	// undefined, 'fit', numeric or css-unit
-			height:			undefined,	// undefined, numeric or css-unit
-			markChange:		false,
-			min:			undefined,
-			max:			undefined,
+        options = options || {};
+        var document = element.ownerDocument;
+        var view = document.defaultView;
+        var form = element.form;
+        var previousDisplay = element.style.display;
+        var min = Number(element.getAttribute('min') ?? options.min ?? (element.multiple ? 0 : 1));
+        var max = Math.max(min, Number(element.getAttribute('max') ?? options.max ??
+            (element.multiple ? Infinity : 1)));
+        var bounds = element.getBoundingClientRect();
+        var container = document.createElement('div');
+        var list = document.createElement('div');
+        var anchor;
+        var dragState;
 
-			showOption:		undefined	// callback(text, value, index) for each option
-		};
+        function dimension(value, measured, extra) {
+            if (value === 'exact') return measured + 'px';
+            if (value === 'fit' || value == null) return measured + extra + 'px';
+            return value !== '' && !isNaN(value) ? value + 'px' : value;
+        }
 
-		return this.each( function() {
-			var element	= this;
+        container.className = 'multiselect-select';
+        container.tabIndex = 0;
+        container.style.width = dimension(options.width, bounds.width, 24);
+        container.style.height = dimension(options.height, bounds.height, 0);
+        container.addEventListener('selectstart', function (event) { event.preventDefault(); });
+        list.className = 'multiselect-options';
+        container.appendChild(list);
 
-			$(element).hide();
+        var items = Array.from(element.options, function (option, index) {
+            var row = document.createElement('div');
+            var input = document.createElement('input');
+            var label = document.createElement('span');
+            var initial = option.selected;
+            row.className = 'multiselect-option';
+            input.type = max === 1 ? 'radio' : 'checkbox';
+            if (typeof options.showOption === 'function') {
+                var rendered = options.showOption(option.textContent, option.value, index);
+                if (rendered && rendered.nodeType) label.appendChild(rendered);
+                else label.innerHTML = rendered == null ? '' : rendered;
+            } else {
+                label.textContent = option.textContent;
+            }
+            row.append(input, label);
+            list.appendChild(row);
 
-			if (_options) {
-				$.extend(options, _options);
-			}
+            row.addEventListener('mousedown', function (event) {
+                if (event.button !== 0 || disabled(option)) return;
+                event.stopPropagation();
+                dragState = !option.selected;
+                var start = event.shiftKey ? (anchor ?? 0) : index;
+                anchor = index;
+                apply(items.slice(Math.min(start, index), Math.max(start, index) + 1), dragState);
+            });
+            row.addEventListener('mouseenter', function (event) {
+                if ((event.buttons & 1) && dragState !== undefined) apply([items[index]], dragState);
+            });
+            // The row handles mouse activation; a keyboard click has detail zero.
+            input.addEventListener('click', function (event) {
+                if (event.detail === 0) {
+                    apply([items[index]], !option.selected);
+                }
+                event.preventDefault();
+                queueMicrotask(sync);
+            });
+            return {option: option, row: row, input: input, initial: initial};
+        });
 
-			var items			= [];
+        function disabled(option) {
+            return element.matches(':disabled') || option.matches(':disabled');
+        }
 
-			var min = 0;
-			switch (true) {
-				case $(element).is('[min]'):
-					min = $(element).attr('min');
-					break;
-				case typeof options.min !== 'undefined':
-					min = options.min;
-					break;
-				case $(element).is(':not([multiple])'):
-					min = 1;
-					break;
-			}
+        function sync() {
+            items.forEach(function (item) {
+                var selected = item.option.selected;
+                var changed = selected !== item.initial;
+                var inactive = disabled(item.option);
+                item.input.checked = selected;
+                item.input.disabled = inactive;
+                item.row.classList.toggle('multiselect-selected', selected);
+                item.row.classList.toggle('multiselect-disabled', inactive);
+                item.row.classList.toggle('multiselect-changed', !!options.markChange && changed);
+                item.row.classList.toggle('multiselect-unchanged', !!options.markChange && !changed);
+            });
+        }
 
-			var max = 9007199254740992;
-			switch (true) {
-				case $(element).is('[max]'):
-					max = $(element).attr('max');
-					break;
-				case typeof options.max !== 'undefined':
-					max = options.max;
-					break;
-				case $(element).is(':not([multiple])'):
-					max = 1;
-					break;
-			}
-			max = Math.max(max, min);
+        function apply(range, state) {
+            var changed = false;
+            range.forEach(function (item) {
+                if (disabled(item.option) || item.option.selected === state) return;
+                var selected = items.filter(function (candidate) { return candidate.option.selected; });
+                if (state && max === 1) {
+                    if (selected.some(function (candidate) { return disabled(candidate.option); })) return;
+                    selected.forEach(function (candidate) { candidate.option.selected = false; });
+                } else if (state ? selected.length >= max : selected.length <= min) {
+                    return;
+                }
+                item.option.selected = state;
+                changed = true;
+            });
+            if (changed) {
+                sync();
+                element.dispatchEvent(new view.Event('change', {bubbles: true}));
+            }
+        }
 
-			var currentIndex	= null;
-			var currentState	= null;
+        function stopDrag() { dragState = undefined; }
+        function reset() { queueMicrotask(sync); }
 
-			$(window).mouseup(function(event) {
-				currentState			= null;
-			});
+        var api = {
+            refresh: sync,
+            destroy: function () {
+                view.removeEventListener('mouseup', stopDrag);
+                element.removeEventListener('change', sync);
+                if (form) form.removeEventListener('reset', reset);
+                container.remove();
+                element.style.display = previousDisplay;
+                instances.delete(element);
+            }
+        };
+        element.after(container);
+        element.style.display = 'none';
+        element.addEventListener('change', sync);
+        view.addEventListener('mouseup', stopDrag);
+        if (form) form.addEventListener('reset', reset);
+        instances.set(element, api);
+        sync();
+        return api;
+    }
 
-			var allowState			= function(state) {
-					if (state && max === 1) {
-						$.each(items, function() {
-							if (!this.container.is('.multiselect-disabled')
-							 && this.container.is('.multiselect-selected')) {
-								set_state(false, this, options);
-							}
-						});
-					}
+    multiselect.install = function ($) {
+        $.fn.multiselect = function (options) {
+            return this.each(function () { multiselect(this, options); });
+        };
+    };
 
-					var selected = $('.multiselect-selected', select).length;
-
-					if (state) {
-						if (selected + 1 > max) {
-							return false;
-						}
-					} else {
-						if (selected - 1 < min) {
-							return false;
-						}
-					}
-					return true;
-				},
-				handleMouseenter	= function(event, index) {
-					if (event.which === 1) {
-						if (currentState !== null && !items[index].container.is('.multiselect-disabled') && allowState(currentState)) {
-							set_state(currentState, items[index], options);
-							$(element).trigger('change');
-						}
-					}
-				},
-				handleMousedown		= function(event, index) {
-					if (event.which === 1) {
-						event.stopPropagation();
-
-						var range = null;
-						if (event.shiftKey) {
-							range = items.slice(Math.min(currentIndex, index), Math.max(currentIndex, index) + 1);
-						} else {
-							range = [items[index]];
-						}
-
-						currentState	= !items[index].container.hasClass('multiselect-selected');
-						currentIndex	= index;
-
-						var changed = false;
-						$.each(range, function() {
-							if (!this.container.is('.multiselect-disabled') && allowState(currentState)) {
-								set_state(currentState, this, options);
-								changed = true;
-							}
-						});
-
-						if (changed) {
-							$(element).trigger('change');
-						}
-					}
-				},
-
-				width	= options.width === 'exact' ?	$(element).width() + 'px'
-						: is_numeric(options.width) ?	options.width + 'px'
-						: options.width ?				options.width
-						:								($(element).width() + 24)+'px',
-						
-				height	= options.height === 'exact' ?	$(element).height() + 'px'
-						: is_numeric(options.height) ?	options.height + 'px'
-						: options.height ?				options.height
-						:								$(element).height() + 'px',
-						
-				select = $('<div tabindex="0" class="multiselect-select" style="height:' + height + ';width:' + width + '"/>')
-							.bind('selectstart', function(event) { return false; })
-							.insertAfter(element),
-					
-				optionlist = $('<div class="multiselect-options"/>').appendTo(select);
-
-			$('option', element).each(function(index, option) {
-				var mouseenter	= function(event) {
-									handleMouseenter(event, index);
-								},
-					mousedown	= function(event) {
-									handleMousedown(event, index);
-								},
-					item		= {
-									option:		$(option),					// original option
-									selected:	$(option).is(':selected'),	// initial state
-									disabled:	$(option).is(':disabled')	// initial state
-								};
-
-				item.container	= $('<div class="multiselect-option"/>')
-									[item.disabled? 'addClass' : 'removeClass']('multiselect-disabled')
-									[item.selected? 'addClass' : 'removeClass']('multiselect-selected')
-									.mousedown(mousedown)
-									.mouseenter(mouseenter)
-									.appendTo(optionlist);
-				item.checkbox	= $('<input type="'+(max <= 1 ? 'radio' : 'checkbox')+'"/>')
-									.prop('disabled', item.disabled)
-									.click(function(event) {
-										$(this).attr('checked', $(option).is(':selected'));
-										return false; })
-									.appendTo(item.container);
-							
-				set_state(item.selected, item, options);
-
-				var text		= item.option.text();
-				if (typeof options.showOption === 'function') {
-					text = options.showOption(text, item.option.val(), index);
-				}
-				$('<span>'+text+'</span>').appendTo(item.container);
-
-				items[index] = item;
-			});
-
-			// Handle form reset
-			$(element).closest('form').bind('reset', function() {
-				// set only this, not actual select?
-				$.each(items, function(index, item) {
-					set_state(item.selected, item, options);
-				});
-			});
-		});
-	};
-})( jQuery );
+    if (typeof module === 'object' && module.exports) module.exports = multiselect;
+    else root.multiselect = multiselect;
+    if (root.jQuery) multiselect.install(root.jQuery);
+})(typeof window === 'undefined' ? globalThis : window);
