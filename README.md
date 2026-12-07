@@ -4,7 +4,7 @@ Version v1.2.2
 
 ## Plain JavaScript
 
-Load the usual multiselect stylesheet and `jquery.multiselect.js`, then call
+Load the usual multiselect stylesheet and `multiselect.js`, then call
 `const control = multiselect(selectElement, options)`. The original select
 continues to supply values on form submission and receives native change
 events. Call `control.refresh()` after directly changing selected or disabled
@@ -12,6 +12,9 @@ properties, and `control.destroy()` to restore the original select.
 
 Load jQuery first to use the existing chainable `$(select).multiselect(options)`
 syntax. A `showOption` renderer can return a DOM node or trusted HTML.
+
+Existing pages can load `jquery.multiselect.js` as a regular script tag. Keep
+`multiselect.js` beside it. Use `multiselect.js` directly for async or defer loading.
 
 Copyright &copy; 2012-2016 Martijn van der Lee (http://martijn.vanderlee.com).
 MIT Open Source license applies.
