@@ -1,6 +1,6 @@
 /*!
  * Multiselect
- * Copyright (c) 2012-2016 Martijn W. van der Lee
+ * Copyright (c) 2012-2026 Martijn W. van der Lee
  * Licensed under the MIT.
  */
 (function (root) {
